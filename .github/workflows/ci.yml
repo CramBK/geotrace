@@ -212,8 +212,8 @@ jobs:
   build-tests:
     name: build-tests / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # A cold-cache Windows run takes over 30min across all four test steps.
-    timeout-minutes: 45
+    # A cold-cache Windows run reached 44min 14s across the archive and test steps.
+    timeout-minutes: 60
     needs: changes
     if: needs.changes.outputs.run == 'true'
     env:
