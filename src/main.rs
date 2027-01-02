@@ -30,7 +30,10 @@ enum CliAction {
     /// Update in place and exit (`--update`). Recognized in every build so one
     /// without the updater can report it clearly. Only dist builds honor it.
     SelfUpdate,
-    Mcp,
+    Mcp {
+        #[cfg(feature = "dev-bridge")]
+        dev: bool,
+    },
     /// Launch the GUI, opening `paths` on startup.
     Launch {
         paths: Vec<PathBuf>,
@@ -50,7 +53,12 @@ impl CliAction {
         } else if has(&["--update"]) {
             Self::SelfUpdate
         } else if args.first().map(String::as_str) == Some(MCP_COMMAND) {
-            Self::Mcp
+            Self::Mcp {
+                #[cfg(feature = "dev-bridge")]
+                dev: args
+                    .get(1..)
+                    .is_some_and(|rest| rest.iter().any(|arg| arg == DEV_FLAG)),
+            }
         } else {
             Self::Launch {
                 paths: args
@@ -67,7 +75,7 @@ impl CliAction {
     fn needs_parent_console(&self) -> bool {
         match self {
             Self::Version | Self::Help | Self::SelfUpdate => true,
-            Self::Mcp | Self::Launch { .. } => false,
+            Self::Mcp { .. } | Self::Launch { .. } => false,
         }
     }
 }
@@ -115,8 +123,16 @@ fn run_self_update_cli() -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn run_mcp_server() -> ExitCode {
-    match gt_mcp::run() {
+fn run_mcp_server(#[cfg(feature = "dev-bridge")] dev: bool) -> ExitCode {
+    #[cfg(feature = "dev-bridge")]
+    let result = if dev {
+        gt_mcp::run_dev()
+    } else {
+        gt_mcp::run()
+    };
+    #[cfg(not(feature = "dev-bridge"))]
+    let result = gt_mcp::run();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("MCP server failed: {error}");
@@ -214,9 +230,9 @@ fn main() -> ExitCode {
             println!(
                 "GeoTrace {} - GNSS navigation data visualizer\n\n\
                  Usage: geotrace [OPTIONS] [FILES]...\n       \
-                 geotrace mcp\n\n\
+                 geotrace mcp{DEV_MCP_USAGE}\n\n\
                  Commands:\n  \
-                 mcp    Serve MCP over stdio for the desktop session\n\n\
+                 mcp    Serve MCP over stdio for the desktop session{DEV_MCP_HELP}\n\n\
                  Arguments:\n  \
                  [FILES]...  .gtd recordings or .log files to open on startup\n\n\
                  Options:\n  \
@@ -231,7 +247,15 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         CliAction::SelfUpdate => return run_self_update_cli(),
-        CliAction::Mcp => return run_mcp_server(),
+        CliAction::Mcp {
+            #[cfg(feature = "dev-bridge")]
+            dev,
+        } => {
+            return run_mcp_server(
+                #[cfg(feature = "dev-bridge")]
+                dev,
+            );
+        }
         CliAction::Launch {
             paths,
             offline,
@@ -374,6 +398,18 @@ pub(crate) const MCP_COMMAND: &str = "mcp";
 /// snapping, no update check.
 const OFFLINE_FLAG: &str = "--offline";
 const SESSION_BRIDGE_FLAG: &str = "--session-bridge";
+#[cfg(feature = "dev-bridge")]
+const DEV_FLAG: &str = "--dev";
+
+#[cfg(feature = "dev-bridge")]
+const DEV_MCP_USAGE: &str = " [--dev]";
+#[cfg(not(feature = "dev-bridge"))]
+const DEV_MCP_USAGE: &str = "";
+
+#[cfg(feature = "dev-bridge")]
+const DEV_MCP_HELP: &str = "\n  mcp --dev  Serve MCP over stdio on the isolated dev bridge";
+#[cfg(not(feature = "dev-bridge"))]
+const DEV_MCP_HELP: &str = "";
 
 /// Extra `--help` line for the `--update` flag, present only in dist builds
 /// that carry the updater. Empty otherwise so the flag is never advertised by a
@@ -582,7 +618,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case(&["mcp"], CliAction::Mcp)]
+    #[case(&["mcp"], CliAction::Mcp { #[cfg(feature = "dev-bridge")] dev: false })]
+    #[cfg_attr(feature = "dev-bridge", case(&["mcp", "--dev"], CliAction::Mcp { dev: true }))]
     #[case(&["./mcp"], CliAction::Launch {
         paths: vec![PathBuf::from("./mcp")],
         offline: false,
@@ -605,7 +642,8 @@ mod tests {
     #[case(CliAction::Version, true)]
     #[case(CliAction::Help, true)]
     #[case(CliAction::SelfUpdate, true)]
-    #[case(CliAction::Mcp, false)]
+    #[case(CliAction::Mcp { #[cfg(feature = "dev-bridge")] dev: false }, false)]
+    #[cfg_attr(feature = "dev-bridge", case(CliAction::Mcp { dev: true }, false))]
     #[case(
         CliAction::Launch {
             paths: vec![],

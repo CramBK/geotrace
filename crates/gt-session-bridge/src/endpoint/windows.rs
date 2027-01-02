@@ -12,6 +12,8 @@ use win_custody::{ObjectSecurityDescriptor, OwnedSid};
 use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
 use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
 
+#[cfg(feature = "dev-bridge")]
+use super::DEV_ENDPOINT_PREFIX;
 use super::{BoundListener, ENDPOINT_PREFIX};
 
 #[derive(Clone, Debug)]
@@ -22,9 +24,18 @@ pub(crate) struct Endpoint {
 
 impl Endpoint {
     pub(crate) fn current_user() -> io::Result<Self> {
+        Self::current_user_for(ENDPOINT_PREFIX)
+    }
+
+    #[cfg(feature = "dev-bridge")]
+    pub(crate) fn current_user_dev() -> io::Result<Self> {
+        Self::current_user_for(DEV_ENDPOINT_PREFIX)
+    }
+
+    fn current_user_for(prefix: &str) -> io::Result<Self> {
         let sid = win_custody::current_user_sid_string()?;
         Ok(Self {
-            name: format!("{ENDPOINT_PREFIX}-{sid}"),
+            name: format!("{prefix}-{sid}"),
             sid,
         })
     }
@@ -74,6 +85,16 @@ impl Endpoint {
         let next = NEXT.fetch_add(1, Ordering::Relaxed);
         endpoint.name = format!("{}-test-{}-{next}", endpoint.name, std::process::id());
         Ok(endpoint)
+    }
+
+    #[cfg(all(test, feature = "dev-bridge"))]
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[cfg(all(test, feature = "dev-bridge"))]
+    pub(crate) fn owner(&self) -> &str {
+        &self.sid
     }
 
     #[cfg(test)]

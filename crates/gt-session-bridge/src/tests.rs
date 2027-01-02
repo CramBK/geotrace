@@ -1683,6 +1683,26 @@ async fn client_rejects_a_peer_with_a_different_owner() {
     );
 }
 
+#[cfg(feature = "dev-bridge")]
+#[test]
+fn dev_endpoint_is_distinct_and_keeps_the_current_user_owner() {
+    let normal = crate::endpoint::Endpoint::current_user().unwrap();
+    let dev = crate::endpoint::Endpoint::current_user_dev().unwrap();
+    assert_eq!(dev.owner(), normal.owner());
+    #[cfg(unix)]
+    assert_ne!(dev.directory(), normal.directory());
+    #[cfg(unix)]
+    assert!(
+        dev.directory()
+            .to_string_lossy()
+            .contains("geotrace-session-dev-v1")
+    );
+    #[cfg(windows)]
+    assert_ne!(dev.name(), normal.name());
+    #[cfg(windows)]
+    assert!(dev.name().contains("geotrace-session-dev-v1"));
+}
+
 #[tokio::test]
 async fn bad_frames_receive_errors_before_dispatch() {
     let fixture = TestEndpoint::new().unwrap();

@@ -11,6 +11,8 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[cfg(feature = "dev-bridge")]
+use crate::dev::{DevReply, DevRequest};
 use crate::framing::{Frame, MAX_REPLY_BYTES};
 use crate::history::{
     GetHistoryOpenStatus, HistoryOpenStatus, HistoryRecordings, ListHistoryRecordings,
@@ -35,6 +37,8 @@ pub enum Request {
     CheckQuery(QueryText),
     ClearCallouts(ClearCallouts),
     DescribeSetting(SettingSelection),
+    #[cfg(feature = "dev-bridge")]
+    Dev(DevRequest),
     GetHistoryOpenStatus(GetHistoryOpenStatus),
     GetQueryResults(GetQueryResults),
     GetQueryStatus(GetQueryStatus),
@@ -505,6 +509,8 @@ pub enum Reply {
         pane: CalloutScope,
         cleared: usize,
     },
+    #[cfg(feature = "dev-bridge")]
+    Dev(DevReply),
     Error {
         code: ErrorCode,
     },
@@ -595,6 +601,8 @@ pub enum ErrorCode {
     Busy,
     ChannelMatchOutsideTrack,
     DataSpaceTargetOutsideTrack,
+    #[cfg(feature = "dev-bridge")]
+    DevUnsupported,
     DuplicateDisplayCategory,
     EmptyLogFile,
     FileNotFound,

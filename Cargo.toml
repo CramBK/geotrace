@@ -298,6 +298,9 @@ ignored_unit_patterns = "warn"
 
 [features]
 default = []
+# Development-only session bridge protocol, isolated endpoint, and MCP `dev`
+# tool. Off by default and not enabled by dist.
+dev-bridge = ["gt-mcp/dev-bridge", "gt-session-bridge/dev-bridge"]
 # Enabled by dist for the distributed prebuilt binaries (see dist-workspace.toml).
 # Umbrella for everything that should only ship in those builds.
 dist = ["self-update"]

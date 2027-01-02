@@ -10,6 +10,8 @@ use interprocess::local_socket::traits::StreamCommon as _;
 use interprocess::local_socket::traits::tokio::Stream as _;
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName as _};
 
+#[cfg(feature = "dev-bridge")]
+use super::DEV_ENDPOINT_PREFIX;
 use super::{BoundListener, ENDPOINT_PREFIX};
 
 #[derive(Clone, Debug)]
@@ -20,6 +22,15 @@ pub(crate) struct Endpoint {
 
 impl Endpoint {
     pub(crate) fn current_user() -> io::Result<Self> {
+        Self::current_user_for(ENDPOINT_PREFIX)
+    }
+
+    #[cfg(feature = "dev-bridge")]
+    pub(crate) fn current_user_dev() -> io::Result<Self> {
+        Self::current_user_for(DEV_ENDPOINT_PREFIX)
+    }
+
+    fn current_user_for(prefix: &str) -> io::Result<Self> {
         let user = rustix::process::geteuid().as_raw();
         let root = Path::new(TEMP_ROOT);
         let metadata = fs::metadata(root)?;
@@ -34,7 +45,7 @@ impl Endpoint {
             ));
         }
         Ok(Self {
-            directory: root.join(format!("{ENDPOINT_PREFIX}-{user}")),
+            directory: root.join(format!("{prefix}-{user}")),
             user,
         })
     }
@@ -112,6 +123,16 @@ impl Endpoint {
             directory,
             user: rustix::process::geteuid().as_raw(),
         }
+    }
+
+    #[cfg(all(test, feature = "dev-bridge"))]
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    #[cfg(all(test, feature = "dev-bridge"))]
+    pub(crate) fn owner(&self) -> u32 {
+        self.user
     }
 
     #[cfg(test)]

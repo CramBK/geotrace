@@ -11,6 +11,9 @@ publish = false
 [lib]
 doctest = false
 
+[features]
+dev-bridge = ["gt-session-bridge/dev-bridge"]
+
 [dependencies]
 gt-query = { path = "../gt-query" }
 gt-session-bridge = { path = "../gt-session-bridge", features = ["schema"] }

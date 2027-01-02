@@ -189,6 +189,8 @@ impl App {
             Request::DescribeSetting(args) => Ok(Reply::Setting {
                 setting: self.describe_setting(args.key),
             }),
+            #[cfg(feature = "dev-bridge")]
+            Request::Dev(_) => Err(ErrorCode::DevUnsupported),
             Request::GetHistoryOpenStatus(args) => {
                 let status = self.history_open_status(session, args.operation)?;
                 return Ok(SessionCommand::Operation {
