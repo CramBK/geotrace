@@ -10,6 +10,8 @@ use gt_instance_lock::DataDirectoryLock;
 use gt_map::TileAccess;
 use gt_pending_writes::PendingWrites;
 use gt_session_bridge::test_util::TestEndpoint;
+#[cfg(feature = "dev-bridge")]
+use gt_session_bridge::{DevRequest, HoverPlot};
 use gt_session_bridge::{
     ErrorCode, GetRecording, ListRecordings, RecordingReference, Reply, Request,
 };
@@ -220,6 +222,21 @@ fn copy_mcp_config_shows_transient_checkmark_feedback() {
     harness
         .get_by_role_and_label(Role::Window, "Settings")
         .get_by_role_and_label(Role::Button, &default_label);
+}
+
+#[cfg(feature = "dev-bridge")]
+#[test]
+fn dev_bridge_requests_return_dev_unsupported() {
+    let (mut harness, endpoint) = session::app_with_bridge();
+    for request in [
+        Request::Dev(DevRequest::GetHoverState {}),
+        Request::Dev(DevRequest::HoverPlot(HoverPlot { target: None })),
+    ] {
+        assert_eq!(
+            session::exchange_request(&mut harness, &endpoint, &request),
+            Reply::from(ErrorCode::DevUnsupported)
+        );
+    }
 }
 
 fn open_mcp_settings(harness: &mut Harness<'_, App>) {

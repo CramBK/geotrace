@@ -20,6 +20,11 @@ use gt_session_bridge::{
     SettingSelection, SettingUnit, SettingValue, ShowOnMap, ShowOnPlot, StatusWait, TimeRange,
     TrackReference, TrackVisibilityAction, TrackVisibilityResult,
 };
+#[cfg(feature = "dev-bridge")]
+use gt_session_bridge::{
+    DevMapHoverState, DevPlotHoverState, DevReply, DevRequest, FixReference, HoverPlot,
+    HoverPlotTarget, HoverState,
+};
 use gt_types::PointIdx;
 use gt_ui_types::CalloutPane;
 use jiff::civil::Date;
@@ -36,6 +41,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+#[cfg(feature = "dev-bridge")]
+use super::START_DEV_DESKTOP;
 use super::{Bridge, START_DESKTOP, Server, VERSION};
 
 /// A map request that frames a target and marks it with a callout.
@@ -1682,9 +1689,25 @@ struct Client {
 
 impl Client {
     fn start(bridge: Bridge) -> (Self, JoinHandle<()>) {
+        Self::start_with_mode(Server {
+            bridge,
+            #[cfg(feature = "dev-bridge")]
+            dev_mode: false,
+        })
+    }
+
+    #[cfg(feature = "dev-bridge")]
+    fn start_dev(bridge: Bridge) -> (Self, JoinHandle<()>) {
+        Self::start_with_mode(Server {
+            bridge,
+            dev_mode: true,
+        })
+    }
+
+    fn start_with_mode(mcp_server: Server) -> (Self, JoinHandle<()>) {
         let (server, stream) = tokio::io::duplex(8192);
         let worker = tokio::spawn(async move {
-            Server { bridge }
+            mcp_server
                 .serve(server)
                 .await
                 .unwrap()
@@ -1912,6 +1935,148 @@ async fn exchange_timeouts_and_disconnects_report_retry_guidance_by_request_kind
         result.pointer("/result/content/0/text"),
         Some(&json!(expected))
     );
+    drop(client);
+    worker.await.unwrap();
+}
+
+#[cfg(feature = "dev-bridge")]
+#[tokio::test]
+async fn normal_server_hides_and_rejects_the_dev_tool_when_dev_bridge_is_compiled_in() {
+    let (queued, mut requests) = mpsc::channel(1);
+    let (mut client, worker) = Client::start(Bridge::Pending(PendingBridge(queued)));
+    client.initialize().await;
+    let listed = client
+        .exchange(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        .await;
+    let names: Vec<_> = listed
+        .pointer("/result/tools")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool.get("name")?.as_str())
+        .collect();
+    assert_eq!(names.len(), 29);
+    assert!(!names.contains(&"dev"));
+
+    client
+        .send_tool(3, "dev", json!({"action": "get_hover_state"}))
+        .await;
+    let response = client.receive().await;
+    assert_eq!(
+        response.pointer("/error/code"),
+        Some(&json!(McpErrorCode::INVALID_PARAMS.0))
+    );
+    assert!(requests.try_recv().is_err());
+    drop(client);
+    worker.await.unwrap();
+}
+
+#[cfg(feature = "dev-bridge")]
+#[tokio::test]
+async fn dev_server_exposes_exactly_one_dev_tool_and_forwards_hover_requests() {
+    let (queued, mut requests) = mpsc::channel(1);
+    let (mut client, worker) = Client::start_dev(Bridge::Pending(PendingBridge(queued)));
+    client.initialize().await;
+    let listed = client
+        .exchange(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        .await;
+    let names: Vec<_> = listed
+        .pointer("/result/tools")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool.get("name")?.as_str())
+        .collect();
+    assert_eq!(names.len(), 30);
+    assert_eq!(names.iter().filter(|&&name| name == "dev").count(), 1);
+
+    let track = self::track_reference();
+    let time: Timestamp = "2026-02-01T14:00:00.250Z".parse().unwrap();
+    let fix = FixReference { track, point: 4 };
+    let hover_state = HoverState {
+        plot: DevPlotHoverState {
+            hovered_time: Some(time),
+            hovered_track: Some(track),
+            hovered_metric_fix: Some(fix),
+            hovered_context_overlay: false,
+            plot_cursor_snapped: true,
+        },
+        map: DevMapHoverState {
+            plot_hover_point: Some(fix),
+            plot_hover_points: vec![fix],
+            plot_hover_snapped: true,
+            focused_track: Some(track),
+        },
+    };
+    let cases = [
+        (
+            json!({ "action": "hover_plot", "target": { "kind": "coordinates", "time": "2026-02-01T14:00:00.250Z", "y": 42.0 } }),
+            Request::Dev(DevRequest::HoverPlot(HoverPlot {
+                target: Some(HoverPlotTarget::Coordinates { time, y: 42.0 }),
+            })),
+            Reply::Dev(DevReply::PlotHovered),
+        ),
+        (
+            json!({ "action": "hover_plot", "target": { "kind": "metric_line", "track": track, "metric": "velocity", "time": "2026-02-01T14:00:00.250Z" } }),
+            Request::Dev(DevRequest::HoverPlot(HoverPlot {
+                target: Some(HoverPlotTarget::MetricLine {
+                    track,
+                    metric: "velocity".to_owned(),
+                    time,
+                }),
+            })),
+            Reply::Dev(DevReply::PlotHovered),
+        ),
+        (
+            json!({ "action": "hover_plot", "target": { "kind": "empty_space", "time": "2026-02-01T14:00:00.250Z" } }),
+            Request::Dev(DevRequest::HoverPlot(HoverPlot {
+                target: Some(HoverPlotTarget::EmptySpace { time }),
+            })),
+            Reply::Dev(DevReply::PlotHovered),
+        ),
+        (
+            json!({ "action": "hover_plot", "target": null }),
+            Request::Dev(DevRequest::HoverPlot(HoverPlot { target: None })),
+            Reply::Dev(DevReply::PlotHovered),
+        ),
+        (
+            json!({ "action": "get_hover_state" }),
+            Request::Dev(DevRequest::GetHoverState {}),
+            Reply::Dev(DevReply::HoverState(Box::new(hover_state))),
+        ),
+    ];
+    for (id, (arguments, expected_request, reply)) in (3..).zip(cases) {
+        client.send_tool(id, "dev", arguments).await;
+        let exchange = self::next_bridge_exchange(&mut requests).await;
+        assert_eq!(exchange.request, expected_request);
+        let expected_content = match &reply {
+            Reply::Dev(dev) => serde_json::to_value(dev).unwrap(),
+            _ => panic!("expected dev reply"),
+        };
+        exchange.reply.send(Ok(reply)).unwrap();
+        let response = client.receive().await;
+        assert_eq!(response.pointer("/result/isError"), Some(&json!(false)));
+        assert_eq!(
+            response.pointer("/result/structuredContent"),
+            Some(&expected_content)
+        );
+    }
+
+    client
+        .send_tool(20, "dev", json!({ "action": "get_hover_state" }))
+        .await;
+    let exchange = self::next_bridge_exchange(&mut requests).await;
+    exchange
+        .reply
+        .send(Err(RequestError::BeforeSend(ErrorKind::NotFound.into())))
+        .unwrap();
+    let missing = client.receive().await;
+    assert_eq!(missing.pointer("/result/isError"), Some(&json!(true)));
+    assert_eq!(
+        missing.pointer("/result/content/0/text"),
+        Some(&json!(START_DEV_DESKTOP))
+    );
+
     drop(client);
     worker.await.unwrap();
 }

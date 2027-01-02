@@ -12,6 +12,11 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task;
 use uuid::Uuid;
 
+#[cfg(feature = "dev-bridge")]
+pub use crate::dev::{
+    DevMapHoverState, DevPlotHoverState, DevReply, DevRequest, FixReference, HoverPlot,
+    HoverPlotTarget, HoverState,
+};
 use crate::endpoint::{BoundListener, Connection, Endpoint};
 use crate::framing::{Frame, MAX_REPLY_BYTES, MAX_REQUEST_BYTES};
 pub use crate::history::{
@@ -62,6 +67,8 @@ use crate::traffic_capture::ExchangeCapture;
 pub use crate::traffic_capture::{TrafficCapture, TrafficDirection, TrafficFrame};
 pub use gt_ui_types::{CalloutPane, CalloutScope};
 
+#[cfg(feature = "dev-bridge")]
+mod dev;
 mod endpoint;
 mod framing;
 mod history;
@@ -95,6 +102,11 @@ pub struct Server {
 impl Server {
     pub fn start(wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         Self::bind(Endpoint::current_user()?, wake)
+    }
+
+    #[cfg(feature = "dev-bridge")]
+    pub fn start_dev(wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+        Self::bind(Endpoint::current_user_dev()?, wake)
     }
 
     fn bind(endpoint: Endpoint, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
@@ -239,6 +251,13 @@ impl RequestError {
 /// Call from a [`tokio::runtime::Runtime`] with I/O and time enabled.
 pub async fn request(request: &Request) -> Result<Reply, RequestError> {
     let endpoint = Endpoint::current_user().map_err(RequestError::BeforeSend)?;
+    self::request_at(&endpoint, request, EXCHANGE_TIMEOUT).await
+}
+
+/// Call from a [`tokio::runtime::Runtime`] with I/O and time enabled.
+#[cfg(feature = "dev-bridge")]
+pub async fn request_dev(request: &Request) -> Result<Reply, RequestError> {
+    let endpoint = Endpoint::current_user_dev().map_err(RequestError::BeforeSend)?;
     self::request_at(&endpoint, request, EXCHANGE_TIMEOUT).await
 }
 

@@ -49,3 +49,5 @@ impl Drop for Connection {
 }
 
 const ENDPOINT_PREFIX: &str = "geotrace-session-v2";
+#[cfg(feature = "dev-bridge")]
+const DEV_ENDPOINT_PREFIX: &str = "geotrace-session-dev-v1";

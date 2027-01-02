@@ -8,6 +8,9 @@ use gt_session_bridge::{
     Ping, QueryJobRequest, QueryText, RangeTarget, Reply, Request, RequestError, SessionPanel,
     SetSessionView, SetSetting, SetTrackVisibility, SettingSelection, ShowOnMap, ShowOnPlot,
 };
+#[cfg(feature = "dev-bridge")]
+use gt_session_bridge::{DevReply, DevRequest};
+use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -23,13 +26,30 @@ use rmcp::{
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn run() -> Result<(), Box<dyn Error>> {
-    let reason = Server {
+    self::serve(Server {
         bridge: Bridge::Desktop,
-    }
-    .serve(transport::stdio_pipes())
-    .await?
-    .waiting()
-    .await?;
+        #[cfg(feature = "dev-bridge")]
+        dev_mode: false,
+    })
+    .await
+}
+
+#[cfg(feature = "dev-bridge")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn run_dev() -> Result<(), Box<dyn Error>> {
+    self::serve(Server {
+        bridge: Bridge::DesktopDev,
+        dev_mode: true,
+    })
+    .await
+}
+
+async fn serve(server: Server) -> Result<(), Box<dyn Error>> {
+    let reason = server
+        .serve(transport::stdio_pipes())
+        .await?
+        .waiting()
+        .await?;
     match reason {
         QuitReason::Closed | QuitReason::Cancelled => Ok(()),
         QuitReason::JoinError(error) => Err(error.into()),
@@ -39,6 +59,8 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
 
 struct Server {
     bridge: Bridge,
+    #[cfg(feature = "dev-bridge")]
+    dev_mode: bool,
 }
 
 #[tool_router]
@@ -388,6 +410,8 @@ impl Server {
             Ok(reply) if !Self::accepts_reply(&request, &reply) => {
                 return Self::tool_error("GeoTrace returned an unexpected reply for this tool.");
             }
+            #[cfg(feature = "dev-bridge")]
+            Ok(Reply::Dev(dev)) => serde_json::to_value(dev),
             Ok(
                 reply @ (Reply::CalloutPlaced { .. }
                 | Reply::CalloutsCleared { .. }
@@ -416,7 +440,7 @@ impl Server {
             Ok(Reply::Setting { setting }) => serde_json::to_value(setting),
             Ok(Reply::Track { details }) => serde_json::to_value(details),
             Err(error) => {
-                return Self::tool_error(Self::connection_error_message(&request, &error));
+                return Self::tool_error(self.connection_error_message(&request, &error));
             }
         };
         match result {
@@ -442,6 +466,14 @@ impl Server {
             Request::ClearCallouts(_) => matches!(reply, Reply::CalloutsCleared { .. }),
             Request::DescribeSetting(_) | Request::SetSetting(_) => {
                 matches!(reply, Reply::Setting { .. })
+            }
+            #[cfg(feature = "dev-bridge")]
+            Request::Dev(DevRequest::GetHoverState {}) => {
+                matches!(reply, Reply::Dev(DevReply::HoverState(_)))
+            }
+            #[cfg(feature = "dev-bridge")]
+            Request::Dev(DevRequest::HoverPlot(_)) => {
+                matches!(reply, Reply::Dev(DevReply::PlotHovered))
             }
             Request::GetHistoryOpenStatus(args) => {
                 matches!(reply, Reply::HistoryOpen { operation } if operation.operation == args.operation)
@@ -538,6 +570,8 @@ impl Server {
             ErrorCode::DataSpaceTargetOutsideTrack => {
                 "The track holds no point near the target's time. Choose a time the track covers."
             }
+            #[cfg(feature = "dev-bridge")]
+            ErrorCode::DevUnsupported => "This dev command is not supported by this session.",
             ErrorCode::DuplicateDisplayCategory => "Specify each map display category once.",
             ErrorCode::EmptyLogFile => "The log file is empty.",
             ErrorCode::FileNotFound => "The file does not exist.",
@@ -676,10 +710,10 @@ impl Server {
         }
     }
 
-    fn connection_error_message(request: &Request, error: &RequestError) -> String {
+    fn connection_error_message(&self, request: &Request, error: &RequestError) -> String {
         match error {
             RequestError::BeforeSend(error) => match error.kind() {
-                ErrorKind::ConnectionRefused | ErrorKind::NotFound => START_DESKTOP.to_owned(),
+                ErrorKind::ConnectionRefused | ErrorKind::NotFound => self.start_desktop_message().to_owned(),
                 ErrorKind::FileTooLarge => {
                     Self::reply_error_message(ErrorCode::RequestTooLarge).to_owned()
                 }
@@ -726,6 +760,12 @@ impl Server {
             | Request::ListHistoryRecordings(_)
             | Request::ListMetrics(_)
             | Request::ListRecordings(_) => None,
+            #[cfg(feature = "dev-bridge")]
+            Request::Dev(DevRequest::GetHoverState {}) => None,
+            #[cfg(feature = "dev-bridge")]
+            Request::Dev(DevRequest::HoverPlot(_)) => Some(
+                "GeoTrace may have applied the hover change. Read hover state or retry the call.",
+            ),
             Request::CancelQuery(_)
             | Request::ClearCallouts(_)
             | Request::OpenPanel(_)
@@ -754,12 +794,46 @@ impl Server {
         }
     }
 
+    fn start_desktop_message(&self) -> &'static str {
+        #[cfg(feature = "dev-bridge")]
+        if self.dev_mode {
+            return START_DEV_DESKTOP;
+        }
+        START_DESKTOP
+    }
+
+    fn active_tool_router(&self) -> ToolRouter<Self> {
+        #[cfg(feature = "dev-bridge")]
+        if self.dev_mode {
+            let mut router = Self::tool_router();
+            router.merge(Self::dev_tool_router());
+            return router;
+        }
+        Self::tool_router()
+    }
+
     fn tool_error(message: impl Into<String>) -> CallToolResult {
         CallToolResult::error(vec![ContentBlock::text(message)])
     }
 }
 
-#[tool_handler]
+#[cfg(feature = "dev-bridge")]
+#[tool_router(router = dev_tool_router)]
+impl Server {
+    #[tool(
+        description = "Run a development-only command on the isolated dev session bridge. Pass action hover_plot with a coordinates, metric_line, or empty_space target (or omit target to clear), or action get_hover_state to read plot and map hover fields.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn dev(&self, Parameters(args): Parameters<DevRequest>) -> CallToolResult {
+        self.inspect(Request::Dev(args)).await
+    }
+}
+
+#[tool_handler(router = self.active_tool_router())]
 impl ServerHandler for Server {
     async fn call_tool(
         &self,
@@ -767,7 +841,7 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let cancellation = context.ct.clone();
-        let router = Self::tool_router();
+        let router = self.active_tool_router();
         let call = ToolCallContext::new(self, request, context);
         tokio::select! {
             biased;
@@ -820,6 +894,8 @@ impl ServerHandler for Server {
 
 enum Bridge {
     Desktop,
+    #[cfg(feature = "dev-bridge")]
+    DesktopDev,
     #[cfg(test)]
     Fixture(fn(&Request) -> Result<Reply, RequestError>),
     #[cfg(test)]
@@ -830,6 +906,8 @@ impl Bridge {
     async fn request(&self, request: &Request) -> Result<Reply, RequestError> {
         match self {
             Self::Desktop => gt_session_bridge::request(request).await,
+            #[cfg(feature = "dev-bridge")]
+            Self::DesktopDev => gt_session_bridge::request_dev(request).await,
             #[cfg(test)]
             Self::Fixture(query) => query(request),
             #[cfg(test)]
@@ -843,6 +921,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const QUERY_LANGUAGE_URI: &str = "geotrace://query-language";
 const QUERY_LANGUAGE_MIME_TYPE: &str = "text/markdown";
 const START_DESKTOP: &str = "Start MCP in GeoTrace Settings and try again.";
+#[cfg(feature = "dev-bridge")]
+const START_DEV_DESKTOP: &str = "Start the GeoTrace dev session and try again.";
 
 #[cfg(test)]
 mod tests;
